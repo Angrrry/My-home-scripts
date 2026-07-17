@@ -1,5 +1,29 @@
-#!/usr/bin/env swift
-# Performs Optical Character Recognition (OCR) on an image using the macOS Vision framework.
+#!/usr/bin/env bash
+set -euo pipefail
+
+die() {
+  printf '%s\n' "$*" >&2
+  exit 1
+}
+
+usage() {
+  die "usage: ocr /path/to/image1.jpg"
+}
+
+if [[ $# -ne 1 ]]; then
+  usage
+fi
+
+image_path=$1
+
+case "$(uname -s)" in
+  Darwin)
+    command -v swift >/dev/null 2>&1 || die "swift is required for OCR on macOS"
+
+    swift_script=$(mktemp "${TMPDIR:-/tmp}/ocr-vision.XXXXXX")
+    trap 'rm -f "$swift_script"' EXIT
+
+    cat >"$swift_script" <<'SWIFT'
 import Foundation
 import Vision
 
@@ -28,3 +52,15 @@ for observation in observations {
     print(candidate.string)
   }
 }
+SWIFT
+
+    swift "$swift_script" "$image_path"
+    ;;
+  Linux)
+    command -v tesseract >/dev/null 2>&1 || die "tesseract is required for OCR on Linux"
+    tesseract "$image_path" stdout
+    ;;
+  *)
+    die "unsupported OS: $(uname -s)"
+    ;;
+esac

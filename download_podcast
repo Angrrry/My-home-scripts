@@ -14,7 +14,8 @@ yt-dlp -x \
     --parse-metadata "uploader:%(meta_artist)s" \
     --parse-metadata "title:%(meta_title)s" \
     -o "%(title)s.%(ext)s" \
-    --convert-thumbnails jpg \
-    --ppa 'ThumbnailsConvertor+FFmpeg:-vf "crop=640:640"' $@
+    --convert-thumbnails webp \
+    --ppa "ThumbnailsConvertor+FFmpeg:-vf \"crop=ih:ih,scale=w='if(gt(iw,640),640,iw)':h='if(gt(ih,640),640,ih)'\"" \
+    $@
 
 set +e
