@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+
+import re
+import sys
+from datetime import datetime, timezone
+
+TIME_FORMATS = ("%H:%M:%S%z", "%H:%M%z")
+
+
+def normalize_offset(time_str: str) -> str:
+    match = re.search(r"([+-])(\d{1,2})(:?(\d{2}))?$", time_str)
+    if not match:
+        return time_str + "+0000"
+    sign, hours, _, minutes = match.groups()
+    return time_str[: match.start()] + f"{sign}{hours.zfill(2)}{minutes or '00'}"
+
+
+def to_utc(value: str) -> float:
+    date_str, sep, time_str = value.strip().partition(" ")
+    if not sep:
+        dt = datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+
+    normalized_time = normalize_offset(time_str)
+    for fmt in TIME_FORMATS:
+        try:
+            time_part = datetime.strptime(normalized_time, fmt)
+            break
+        except ValueError:
+            continue
+    else:
+        raise ValueError(f"unrecognized date format: {value!r}")
+
+    date_part = datetime.strptime(date_str, "%Y-%m-%d")
+    dt = date_part.replace(
+        hour=time_part.hour,
+        minute=time_part.minute,
+        second=time_part.second,
+        tzinfo=time_part.tzinfo,
+    )
+    return dt.timestamp()
+
+
+USAGE = """usage: to_utc <date> [time][offset]
+
+Converts a local date/time to a UTC unix timestamp.
+
+Examples:
+  to_utc 2026-03-01
+  to_utc 2026-03-01 14:14
+  to_utc 2026-03-01 14:14+0
+  to_utc 2026-03-01 14:14+0300
+  to_utc 2026-03-01 14:14:05+03:00
+"""
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help"):
+        print(USAGE, end="")
+        sys.exit(0 if len(sys.argv) > 1 else 1)
+
+    raw = " ".join(sys.argv[1:])
+    print(to_utc(raw))
