@@ -1,48 +1,119 @@
-#!/bin/bash
-# Compresses video files using FFmpeg with platform-specific optimizations.
-set -e
+#!/usr/bin/env bash
+# Compress videos for Obsidian using AV1 (SVT-AV1) or VP9 fallback.
+set -euo pipefail
 
 if [[ $# -eq 0 ]]; then
-    echo "Использование: $0 file.mp4"
+    echo "Usage: $0 file.mp4"
     exit 1
 fi
 
 INPUT="$1"
-TARGET_FPS=24
 
 if [[ ! -f "$INPUT" ]]; then
-    echo "Ошибка: файл '$INPUT' не найден."
+    echo "Error: file '$INPUT' not found."
     exit 1
 fi
 
-# Вызначаем аперацыйную сістэму
-OS_TYPE=$(uname -s)
+# Check dependencies
+for cmd in ffmpeg ffprobe awk; do
+    if ! command -v "$cmd" >/dev/null 2>&1; then
+        echo "Error: $cmd not found."
+        exit 1
+    fi
+done
 
-if [ "$OS_TYPE" == "Darwin" ]; then
-    echo "--- Выяўлены macOS. Выкарыстоўваем працэсарны SVT-AV1 ---"
-    OUTPUT="${INPUT%.*}_compressed.mp4"
-    # Ваш арыгінальны код (ідэальна для якасці/памеру на Mac)
-    ffmpeg -y -i "$INPUT" \
-      -vf "scale=640:-2,fps=$TARGET_FPS" \
-      -c:v libsvtav1 -preset 4 -crf 44 \
-      -c:a libopus -b:a 32k \
-      -movflags +faststart "$OUTPUT"
+# Output
+OUTPUT="${INPUT%.*}_compressed.webm"
 
-else
-    echo "--- Выяўлены Linux/Іншае. Спрабуем апаратнае паскарэнне AMD (VAAPI) ---"
-    OUTPUT="${INPUT%.*}_compressed.webm"
-#    ffmpeg -hwaccel vaapi -hwaccel_device /dev/dri/renderD128 -hwaccel_output_format vaapi \
-#      -i "$INPUT" \
-#      -vf "scale_vaapi=640:-2,fps=$TARGET_FPS,format=vaapi|nv12" \
-#      -c:v hevc_vaapi -qp 33 -compression_level 7 -bf 2 \
-#      -c:a libopus -b:a 32k \
-#      -movflags +faststart "$OUTPUT"
-    ffmpeg -y -i "$INPUT" \
-    -vf "scale=640:-2,fps=$TARGET_FPS" \
-    -c:v libvpx-vp9 -crf 45 -b:v 0 \
-    -deadline best -cpu-used 0 \
-    -c:a libopus -b:a 64k \
-    "$OUTPUT"
+if [[ -e "$OUTPUT" ]]; then
+    echo "Error: output already exists: $OUTPUT"
+    exit 1
 fi
 
-echo "Гатова! Файл захаваны як: $OUTPUT"
+# Detect source FPS
+FPS_RAW=$(ffprobe -v error \
+    -select_streams v:0 \
+    -show_entries stream=avg_frame_rate \
+    -of csv=p=0 "$INPUT")
+
+TARGET_FPS=$(awk -v fps="$FPS_RAW" 'BEGIN {
+    split(fps, a, "/")
+    source = (a[2] + 0 > 0) ? a[1] / a[2] : a[1] + 0
+
+    if (source <= 0) source = 24
+    if (source > 24) source = 24
+
+    printf "%.3f", source
+}')
+
+
+# Target audio bitrate
+TARGET_AUDIO_BITRATE=48
+
+AUDIO_INFO=$(ffprobe -v error \
+    -select_streams a:0 \
+    -show_entries stream=codec_name,bit_rate \
+    -of json "$INPUT")
+
+AUDIO_CODEC=$(echo "$AUDIO_INFO" | jq -r '.streams[0].codec_name // empty')
+AUDIO_BITRATE=$(echo "$AUDIO_INFO" | jq -r '.streams[0].bit_rate // empty')
+
+if [[ -z "$AUDIO_CODEC" ]]; then
+    AUDIO_ARGS=(-an)
+elif [[ -z "$AUDIO_BITRATE" ]]; then
+    # Unknown bitrate: preserve rather than risk upscaling.
+    AUDIO_ARGS=(-c:a copy)
+elif (( AUDIO_BITRATE <= TARGET_AUDIO_BITRATE * 1000 )); then
+    AUDIO_ARGS=(-c:a copy)
+else
+    AUDIO_ARGS=(-c:a libopus -b:a "${TARGET_AUDIO_BITRATE}k" -vbr on)
+fi
+
+ENCODERS=$(ffmpeg -hide_banner -encoders 2>/dev/null)
+
+if grep -q 'libsvtav1' <<< "$ENCODERS"; then
+    CODEC="AV1 (SVT-AV1)"
+    VIDEO_ARGS=(
+        -c:v libsvtav1
+        -preset 4
+        -crf 45
+    )
+else
+    CODEC="VP9"
+    VIDEO_ARGS=(
+        -c:v libvpx-vp9
+        -crf 45
+        -b:v 0
+        -deadline best
+        -cpu-used 0
+    )
+fi
+
+echo "Input:      $INPUT"
+echo "Output:     $OUTPUT"
+echo "Codec:      $CODEC"
+echo "Target FPS: $TARGET_FPS"
+
+# Encode
+ffmpeg -n -i "$INPUT" \
+    -map 0:v:0 -map '0:a:0?' \
+    -vf "scale=w='min(640,iw)':h=-2,fps=$TARGET_FPS" \
+    "${VIDEO_ARGS[@]}" \
+    -c:a libopus -b:a 48k \
+    -map_metadata 0 \
+    "$OUTPUT"
+
+# Report compression
+INPUT_SIZE=$(stat -c%s "$INPUT" 2>/dev/null || stat -f%z "$INPUT")
+OUTPUT_SIZE=$(stat -c%s "$OUTPUT" 2>/dev/null || stat -f%z "$OUTPUT")
+
+echo
+echo "Done!"
+echo "Codec:  $CODEC"
+echo "Before: $(numfmt --to=iec-i --suffix=B "$INPUT_SIZE" 2>/dev/null || echo "$INPUT_SIZE bytes")"
+echo "After:  $(numfmt --to=iec-i --suffix=B "$OUTPUT_SIZE" 2>/dev/null || echo "$OUTPUT_SIZE bytes")"
+
+awk -v a="$INPUT_SIZE" -v b="$OUTPUT_SIZE" 'BEGIN {
+    printf "Saved:  %.1f%%\n", (1 - b/a) * 100
+    printf "Ratio:  %.1fx\n", a/b
+}'
