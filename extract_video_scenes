@@ -1,6 +1,13 @@
 #!/bin/bash
-# Extracts frames from a video where scene changes are detected using FFmpeg.
-set -e
+set -euo pipefail
 
-ffmpeg -i "$1" -map 0:0 -vf "select='gt(scene,0.2)',showinfo,metadata=print:file=scenes.txt" \
-  -fps_mode vfr -vsync 0 -frame_pts 1 scene_%05d.jpg
+INPUT="${1:?Usage: $0 input.mp4 [threshold]\n Threshold: .1 - .5. .3 default. bigger threshold - less scenes}"
+THRESHOLD="${2:-0.3}"
+
+ffmpeg -hide_banner -i "$INPUT" \
+  -map 0:v:0 \
+  -an \
+  -vf "select='eq(n,0)+gt(scene,${THRESHOLD})',showinfo,metadata=print:file=scenes.txt" \
+  -fps_mode vfr \
+  -frame_pts 1 \
+  scene_%05d.jpg
